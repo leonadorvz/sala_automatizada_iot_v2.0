@@ -75,16 +75,29 @@ while ($true) {
             $client.SendTimeout = 1000
             $stream = $client.GetStream()
 
-            $buffer = New-Object byte[] 4096
-            $read = 0
+            $buffer = New-Object byte[] 8192
+            $totalRead = 0
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            while (-not $stream.DataAvailable -and $sw.ElapsedMilliseconds -lt 500) {
-                Start-Sleep -Milliseconds 5
+            while ($sw.ElapsedMilliseconds -lt 600) {
+                if ($stream.DataAvailable) {
+                    $n = $stream.Read($buffer, $totalRead, $buffer.Length - $totalRead)
+                    if ($n -gt 0) { $totalRead += $n }
+                    $soFar = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $totalRead)
+                    if ($soFar.Contains("`r`n`r`n")) {
+                        if ($soFar -match 'Content-Length:\s*(\d+)') {
+                            $cl = [int]$matches[1]
+                            $hdrEnd = $soFar.IndexOf("`r`n`r`n") + 4
+                            $bodyLen = [System.Text.Encoding]::UTF8.GetByteCount($soFar.Substring(0, $hdrEnd))
+                            if ($totalRead -ge ($bodyLen + $cl)) { break }
+                        } else {
+                            break
+                        }
+                    }
+                } else {
+                    Start-Sleep -Milliseconds 5
+                }
             }
-            if ($stream.DataAvailable) {
-                $read = $stream.Read($buffer, 0, $buffer.Length)
-            }
-            $reqText = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
+            $reqText = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $totalRead)
 
             if ($reqText.StartsWith("POST /ventilador")) {
                 $turnOn = $reqText -match '"ventilador"\s*:\s*true'
