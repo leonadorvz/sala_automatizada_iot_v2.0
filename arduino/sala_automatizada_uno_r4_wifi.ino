@@ -3,6 +3,7 @@
  * SISTEMA SALA AUTOMATIZADA - INACAP / ISO 27400
  * Placa: ARDUINO UNO R4 WIFI (Comunicacion Dual: Wi-Fi + USB Serial Bridge)
  * Umbral de Activacion Automatica del Ventilador: > 25.0 °C
+ * Incluye: Checksum de Integridad (ISO 27000) y Buffer Offline Circular
  * ==============================================================================
  */
 
@@ -24,6 +25,7 @@
 
 // --- UMBRAL TERMICO AUTOMATICO ---
 #define UMBRAL_VENTILADOR 25.0
+#define MAX_BUFFER_OFFLINE 15
 
 // --- CONFIGURACION WI-FI ---
 const char* WIFI_SSID = "TuNombreDeWiFi";
@@ -36,6 +38,19 @@ const char* AP_PASS = "12345678";
 DHT dht(PIN_DHT, TIPO_DHT);
 WiFiServer server(80);
 
+// --- BUFFER CIRCULAR OFFLINE EN RAM ---
+struct RegistroOffline {
+  float temp;
+  float hum;
+  int ldr;
+  bool fan;
+  unsigned long ts;
+};
+
+RegistroOffline bufferOffline[MAX_BUFFER_OFFLINE];
+int bufferIndex = 0;
+int bufferCount = 0;
+
 // --- VARIABLES GLOBALES ---
 float temperatura = 24.0;
 float humedad = 50.0;
@@ -47,15 +62,35 @@ int personasEstimadas = 2;
 
 unsigned long ultimoMuestreo = 0;
 
+// --- CALCULO DE CHECKSUM DE INTEGRIDAD (ISO 27000) ---
+int calcularChecksum(float t, float h, bool fan, int ldr) {
+  return (int)(t * 10.0 + 0.5) + (int)(h * 10.0 + 0.5) + (fan ? 1 : 0) + ldr;
+}
+
+void guardarEnBufferOffline() {
+  bufferOffline[bufferIndex].temp = temperatura;
+  bufferOffline[bufferIndex].hum = humedad;
+  bufferOffline[bufferIndex].ldr = lecturaLdrActual;
+  bufferOffline[bufferIndex].fan = ventiladorEncendido;
+  bufferOffline[bufferIndex].ts = millis();
+
+  bufferIndex = (bufferIndex + 1) % MAX_BUFFER_OFFLINE;
+  if (bufferCount < MAX_BUFFER_OFFLINE) {
+    bufferCount++;
+  }
+}
+
 // --- ENVIAR TELEMETRIA POR SERIAL (USB) ---
 void enviarEstadoSerial() {
-  StaticJsonDocument<256> doc;
+  StaticJsonDocument<300> doc;
   doc["temperatura"] = temperatura;
   doc["humedad"] = humedad;
   doc["luz"] = estadoLuz;
   doc["luminosidad"] = lecturaLdrActual;
   doc["personas"] = personasEstimadas;
   doc["ventilador"] = ventiladorEncendido;
+  doc["checksum"] = calcularChecksum(temperatura, humedad, ventiladorEncendido, lecturaLdrActual);
+  doc["bufferCount"] = bufferCount;
 
   Serial.print("TELEMETRY:");
   serializeJson(doc, Serial);
@@ -69,13 +104,10 @@ void actualizarSemaforo(float temp) {
   digitalWrite(PIN_LED_ROJO, LOW);
 
   if (temp > UMBRAL_VENTILADOR) {
-    // Alerta (> 25.0 °C): LED Rojo
     digitalWrite(PIN_LED_ROJO, HIGH);
   } else if (temp >= 24.0) {
-    // Precaucion (24.0 °C a 25.0 °C): LED Amarillo
     digitalWrite(PIN_LED_AMARILLO, HIGH);
   } else {
-    // Optimo (< 24.0 °C): LED Verde
     digitalWrite(PIN_LED_VERDE, HIGH);
   }
 }
@@ -83,7 +115,6 @@ void actualizarSemaforo(float temp) {
 // --- CONTROL DEL VENTILADOR VIA RELE (ACTIVO EN LOW) ---
 void accionarVentilador(bool encender) {
   ventiladorEncendido = encender;
-  // El modulo rele Songle SRD-05VDC-SL-C es Activo en BAJO (LOW = Encendido, HIGH = Apagado)
   digitalWrite(PIN_RELE, encender ? LOW : HIGH);
 }
 
@@ -108,20 +139,15 @@ void leerSensores() {
     estadoLuz = "Baja";
   }
 
-  // Actualizar semaforo LED segun la temperatura real
   actualizarSemaforo(temperatura);
 
-  // Regla automatica OT:
-  // 1) Si la temperatura esta por encima de 25.0 °C, encender ventilador automaticamente
   if (temperatura > UMBRAL_VENTILADOR && !ventiladorEncendido) {
     accionarVentilador(true);
-  }
-  // 2) Si baja a 25.0 °C o menos y no fue forzado manualmente desde la app, apagarlo automaticamente
-  else if (temperatura <= UMBRAL_VENTILADOR && !controlManualActivo && ventiladorEncendido) {
+  } else if (temperatura <= UMBRAL_VENTILADOR && !controlManualActivo && ventiladorEncendido) {
     accionarVentilador(false);
   }
 
-  // Enviar datos actualizados por USB Serial para sincronizar con la App y Firebase
+  guardarEnBufferOffline();
   enviarEstadoSerial();
 }
 
@@ -152,7 +178,7 @@ void setup() {
   delay(500);
 
   pinMode(PIN_RELE, OUTPUT);
-  accionarVentilador(false); // Inicia APAGADO (PIN_RELE en HIGH)
+  accionarVentilador(false);
 
   pinMode(PIN_LED_ROJO, OUTPUT);
   pinMode(PIN_LED_AMARILLO, OUTPUT);
@@ -160,7 +186,6 @@ void setup() {
 
   dht.begin();
 
-  // Testeo visual rapido del semaforo
   digitalWrite(PIN_LED_VERDE, HIGH);
   delay(150);
   digitalWrite(PIN_LED_AMARILLO, HIGH);
@@ -168,10 +193,8 @@ void setup() {
   digitalWrite(PIN_LED_ROJO, HIGH);
   delay(200);
 
-  // Primera lectura inmediata de sensores
   leerSensores();
 
-  // Configurar Wi-Fi
   if (String(WIFI_SSID) != "TuNombreDeWiFi" && String(WIFI_SSID).length() > 0) {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     int intentos = 0;
@@ -218,12 +241,15 @@ void atenderCliente(WiFiClient& client) {
   }
 
   if (peticion.startsWith("GET /estado")) {
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<300> doc;
     doc["temperatura"] = temperatura;
     doc["humedad"] = humedad;
     doc["luz"] = estadoLuz;
+    doc["luminosidad"] = lecturaLdrActual;
     doc["personas"] = personasEstimadas;
     doc["ventilador"] = ventiladorEncendido;
+    doc["checksum"] = calcularChecksum(temperatura, humedad, ventiladorEncendido, lecturaLdrActual);
+    doc["bufferCount"] = bufferCount;
 
     String jsonSalida;
     serializeJson(doc, jsonSalida);
@@ -235,8 +261,28 @@ void atenderCliente(WiFiClient& client) {
     client.println(jsonSalida.length());
     client.println();
     client.println(jsonSalida);
+  } else if (peticion.startsWith("GET /buffer")) {
+    StaticJsonDocument<1024> doc;
+    JsonArray arr = doc.createNestedArray("registros");
+    for (int i = 0; i < bufferCount; i++) {
+      JsonObject item = arr.createNestedObject();
+      item["temp"] = bufferOffline[i].temp;
+      item["hum"] = bufferOffline[i].hum;
+      item["fan"] = bufferOffline[i].fan;
+      item["ts"] = bufferOffline[i].ts;
+    }
+    String jsonSalida;
+    serializeJson(doc, jsonSalida);
+    client.println("HTTP/1.1 200 OK");
+    client.println("Content-Type: application/json");
+    client.println("Connection: close");
+    client.print("Content-Length: ");
+    client.println(jsonSalida.length());
+    client.println();
+    client.println(jsonSalida);
+    bufferCount = 0; // Vaciar buffer tras sincronizacion
   } else if (peticion.startsWith("POST /ventilador")) {
-    StaticJsonDocument<128> doc;
+    StaticJsonDocument<192> doc;
     deserializeJson(doc, cuerpo);
 
     if (doc.containsKey("ventilador")) {
@@ -270,7 +316,7 @@ void loop() {
     atenderCliente(client);
   }
 
-  // Muestreo de sensores cada 1.5 segundos
+  // Muestreo de sensores cada 1.5 segundos (no bloqueante para optimizar energia)
   if (millis() - ultimoMuestreo >= 1500) {
     ultimoMuestreo = millis();
     leerSensores();

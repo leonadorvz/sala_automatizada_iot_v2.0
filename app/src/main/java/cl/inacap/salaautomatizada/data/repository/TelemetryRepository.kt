@@ -54,13 +54,41 @@ class TelemetryRepository(private val db: FirebaseFirestore = FirebaseFirestore.
         listenerRegistration = null
     }
 
-    fun syncTelemetryFromArduino(data: TelemetryData) {
+    fun syncTelemetryFromArduino(data: TelemetryData, offlineCache: OfflineCacheManager? = null) {
+        offlineCache?.saveLastTelemetry(data)
         val payload = mapOf(
             "temperatura" to data.temp,
             "humedad" to data.hum,
             "personas" to data.people,
             "luz" to data.light,
-            "ventilador" to data.fanState
+            "ventilador" to data.fanState,
+            "timestamp" to System.currentTimeMillis()
+        )
+        db.collection("sala_automatizada")
+            .document("telemeter")
+            .set(payload)
+            .addOnSuccessListener {
+                flushOfflineQueue(offlineCache)
+            }
+            .addOnFailureListener {
+                offlineCache?.enqueuePendingSync(data, "arduino_offline_buffer")
+            }
+    }
+
+    fun flushOfflineQueue(offlineCache: OfflineCacheManager?) {
+        if (offlineCache == null || offlineCache.getPendingCount() == 0) return
+        val pending = offlineCache.popAllPending()
+        if (pending.isEmpty()) return
+
+        val last = pending.last()
+        val payload = mapOf(
+            "temperatura" to last.optDouble("temperatura", 24.0),
+            "humedad" to last.optDouble("humedad", 50.0),
+            "personas" to last.optInt("personas", 0),
+            "luz" to last.optString("luz", "Óptimo"),
+            "ventilador" to last.optBoolean("ventilador", false),
+            "sincronizados_offline" to pending.size,
+            "timestamp" to System.currentTimeMillis()
         )
         db.collection("sala_automatizada")
             .document("telemeter")
@@ -94,7 +122,12 @@ class TelemetryRepository(private val db: FirebaseFirestore = FirebaseFirestore.
                         val people = json.optInt("personas", 2)
                         val light = json.optString("luz", "Óptimo")
                         val fan = json.optBoolean("ventilador", false)
-                        return Pair(TelemetryData(temp, hum, people, light, fan), endpoint)
+                        val ldrRaw = json.optInt("luminosidad", 0)
+                        val checksum = json.optInt("checksum", -1)
+
+                        if (Iso27400SecurityManager.verifyTelemetryIntegrity(temp, hum, fan, ldrRaw, checksum)) {
+                            return Pair(TelemetryData(temp, hum, people, light, fan), endpoint)
+                        }
                     }
                 } else {
                     connection.disconnect()
@@ -115,7 +148,14 @@ class TelemetryRepository(private val db: FirebaseFirestore = FirebaseFirestore.
         candidates.add("127.0.0.1:8085")
         candidates.add("192.168.4.1")
 
-        val body = JSONObject().put("ventilador", newState).toString()
+        val ts = System.currentTimeMillis()
+        val firma = Iso27400SecurityManager.signCommand("FAN:$newState", ts)
+        val body = JSONObject()
+            .put("ventilador", newState)
+            .put("ts", ts)
+            .put("firma", firma)
+            .toString()
+
         for (endpoint in candidates) {
             try {
                 val conn = (URL("http://$endpoint/ventilador").openConnection() as HttpURLConnection).apply {

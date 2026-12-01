@@ -5,11 +5,13 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Gestor de Seguridad OT basado en la norma ISO 27400 para sistemas IoT industriales.
+ * Gestor de Seguridad OT basado en la norma ISO 27400 / ISO 27000 para sistemas IoT industriales.
  * Proporciona cifrado/hashing SHA-256 para verificación de PIN de operadores,
- * validación de comandos manuales críticos y registros de auditoría de seguridad.
+ * verificación de integridad de tramas (checksum), validación de comandos manuales críticos
+ * y registros de auditoría de seguridad.
  */
 object Iso27400SecurityManager {
     private const val TAG = "Iso27400SecurityManager"
@@ -45,6 +47,26 @@ object Iso27400SecurityManager {
         val isValid = hashedInput.equals(DEFAULT_PIN_HASH, ignoreCase = true)
         auditLog("VERIFICACION_PIN_OPERADOR", if (isValid) "AUTORIZADO (Hash SHA-256 verificado)" else "DENEGADO (PIN inválido)")
         return isValid
+    }
+
+    /**
+     * Verifica la integridad de la trama recibida desde el Arduino mediante checksum (ISO 27000).
+     */
+    fun verifyTelemetryIntegrity(temp: Double, hum: Double, fan: Boolean, ldrRaw: Int, receivedChecksum: Int): Boolean {
+        if (receivedChecksum < 0) return true // Compatibilidad con tramas sin checksum
+        val expected = (temp * 10.0).roundToInt() + (hum * 10.0).roundToInt() + (if (fan) 1 else 0) + ldrRaw
+        val valid = kotlin.math.abs(expected - receivedChecksum) <= 2
+        if (!valid) {
+            auditLog("INTEGRIDAD_TRAMA", "ALERTA: Checksum inválido (Esperado=$expected, Recibido=$receivedChecksum)")
+        }
+        return valid
+    }
+
+    /**
+     * Genera una firma de integridad SHA-256 corta para comandos enviados hacia actuadores.
+     */
+    fun signCommand(command: String, timestampMs: Long): String {
+        return hashPin("$command|$timestampMs|ISO27400").take(12)
     }
 
     /**

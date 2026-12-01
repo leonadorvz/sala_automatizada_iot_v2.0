@@ -12,6 +12,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import cl.inacap.salaautomatizada.R
 import cl.inacap.salaautomatizada.data.model.UserRole
+import cl.inacap.salaautomatizada.data.repository.OfflineCacheManager
 import cl.inacap.salaautomatizada.data.repository.TelemetryRepository
 import cl.inacap.salaautomatizada.data.repository.UserRepository
 import cl.inacap.salaautomatizada.databinding.ActivityUserRoomBinding
@@ -30,6 +31,7 @@ class UserRoomActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityUserRoomBinding
     private lateinit var auth: FirebaseAuth
+    private lateinit var offlineCache: OfflineCacheManager
     private val telemetryRepository = TelemetryRepository()
     private val userRepository = UserRepository()
     private val io = Executors.newSingleThreadExecutor()
@@ -65,6 +67,10 @@ class UserRoomActivity : AppCompatActivity() {
 
         val email = user.email.orEmpty()
         binding.tvUserAccount.text = "$email (Rol: Docente / Vista de Sala)"
+        offlineCache = OfflineCacheManager(this)
+        offlineCache.getLastTelemetry()?.let { cached ->
+            updateRoomUI(cached.temp, cached.hum, cached.people, cached.light, cached.fanState)
+        }
 
         // Cerrar sesión
         binding.btnLogoutUser.setOnClickListener {
@@ -117,7 +123,7 @@ class UserRoomActivity : AppCompatActivity() {
             if (result != null) {
                 val (data, endpoint) = result
                 isArduinoDirectActive = true
-                telemetryRepository.syncTelemetryFromArduino(data)
+                telemetryRepository.syncTelemetryFromArduino(data, offlineCache)
                 runOnUiThread {
                     binding.tvUserSyncStatus.text = "Sensores Arduino UNO R4 en Vivo ($endpoint) · Sincronizado con Firebase"
                     updateRoomUI(data.temp, data.hum, data.people, data.light, data.fanState)

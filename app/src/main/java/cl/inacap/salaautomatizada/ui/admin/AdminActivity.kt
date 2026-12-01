@@ -14,6 +14,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import cl.inacap.salaautomatizada.data.repository.OfflineCacheManager
 import cl.inacap.salaautomatizada.data.repository.TelemetryRepository
 import cl.inacap.salaautomatizada.databinding.ActivityAdminBinding
 import cl.inacap.salaautomatizada.security.Iso27400SecurityManager
@@ -33,6 +34,7 @@ class AdminActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityAdminBinding
     private lateinit var auth: FirebaseAuth
+    private lateinit var offlineCache: OfflineCacheManager
     private val telemetryRepository = TelemetryRepository()
     private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
@@ -72,6 +74,10 @@ class AdminActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("sala_settings", MODE_PRIVATE)
         arduinoIp = prefs.getString("arduino_ip", "192.168.4.1") ?: "192.168.4.1"
+        offlineCache = OfflineCacheManager(this)
+        offlineCache.getLastTelemetry()?.let { cached ->
+            updateAdminUI(cached.temp, cached.hum, cached.people, cached.light, cached.fanState)
+        }
 
         val email = user.email.orEmpty()
         binding.tvAdminEmail.text = "$email · Rol: Administrador General OT"
@@ -178,8 +184,8 @@ class AdminActivity : AppCompatActivity() {
                 isArduinoConnected = true
                 activeEndpoint = endpoint
 
-                // Sincronizar lectura real del Arduino hacia Firebase Firestore
-                telemetryRepository.syncTelemetryFromArduino(data)
+                // Sincronizar lectura real del Arduino hacia Firebase Firestore (con respaldo offline)
+                telemetryRepository.syncTelemetryFromArduino(data, offlineCache)
 
                 runOnUiThread {
                     binding.btnAdminConnectWifi.text = "Arduino Conectado (Sincronizando)"
