@@ -269,11 +269,18 @@ class AdminActivity : AppCompatActivity() {
         setSwitchSilently(newState)
         binding.tvAdminFanStateDesc.text = if (newState) "Estado: Encendido" else "Estado: Apagado"
 
-        // 1. Enviar al Arduino físico
+        // Evitar que un poll en curso sobrescriba el switch mientras se envia la orden
+        handler.removeCallbacks(arduinoSyncRunnable)
+        handler.postDelayed(arduinoSyncRunnable, 2500)
+
+        // 1. Enviar al Arduino físico usando el endpoint activo (instantáneo)
+        val targetEndpoint = activeEndpoint.ifBlank { arduinoIp }
         io.execute {
-            val sent = telemetryRepository.sendFanCommandToArduino(newState, arduinoIp)
+            val sent = telemetryRepository.sendFanCommandToArduino(newState, targetEndpoint)
             if (sent) {
                 Iso27400SecurityManager.auditLog("ARDUINO_ACTUADOR", "Relé ventilador actualizado a: $newState")
+            } else {
+                Iso27400SecurityManager.auditLog("ARDUINO_ACTUADOR_ERR", "No se pudo enviar orden a $targetEndpoint")
             }
         }
 

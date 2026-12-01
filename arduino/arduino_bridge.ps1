@@ -92,6 +92,7 @@ while ($true) {
                     $cmd = if ($turnOn) { "FAN:1" } else { "FAN:0" }
                     $serialPort.WriteLine($cmd)
                     Write-Host "[COMANDO] Enviado a Arduino: $cmd"
+                    $latestJson = $latestJson -replace '"ventilador"\s*:\s*(true|false)', "`"ventilador`":$($turnOn.ToString().ToLower())"
                     Start-Sleep -Milliseconds 80
                 }
             }

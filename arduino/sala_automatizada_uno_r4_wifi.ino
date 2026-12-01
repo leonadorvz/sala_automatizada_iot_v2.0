@@ -53,6 +53,7 @@ int bufferCount = 0;
 
 // --- VARIABLES GLOBALES ---
 float temperatura = 24.0;
+float tempAnterior = 24.0;
 float humedad = 50.0;
 int lecturaLdrActual = 0;
 String estadoLuz = "Optimo";
@@ -141,11 +142,15 @@ void leerSensores() {
 
   actualizarSemaforo(temperatura);
 
-  if (temperatura > UMBRAL_VENTILADOR && !ventiladorEncendido) {
+  // Regla automatica por cruce de umbral (> 25.0 °C):
+  // Solo actua al cruzar el umbral, permitiendo control manual independiente en todo momento
+  if (tempAnterior <= UMBRAL_VENTILADOR && temperatura > UMBRAL_VENTILADOR && !ventiladorEncendido) {
+    controlManualActivo = false;
     accionarVentilador(true);
-  } else if (temperatura <= UMBRAL_VENTILADOR && !controlManualActivo && ventiladorEncendido) {
+  } else if (tempAnterior > UMBRAL_VENTILADOR && temperatura <= UMBRAL_VENTILADOR && !controlManualActivo && ventiladorEncendido) {
     accionarVentilador(false);
   }
+  tempAnterior = temperatura;
 
   guardarEnBufferOffline();
   enviarEstadoSerial();
